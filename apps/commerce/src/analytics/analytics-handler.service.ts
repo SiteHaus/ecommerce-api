@@ -112,6 +112,7 @@ export class AnalyticsHandlerService {
         .where(
           and(
             eq(ordersTable.storeId, storeId),
+            eq(productsTable.storeId, storeId),
             inArray(ordersTable.status, [...CONFIRMED_STATUSES]),
             gte(ordersTable.confirmedAt, fromDate),
             lte(ordersTable.confirmedAt, toDate),
@@ -128,7 +129,15 @@ export class AnalyticsHandlerService {
           views: count(),
         })
         .from(analyticsEventsTable)
-        .leftJoin(productsTable, eq(analyticsEventsTable.productId, productsTable.id))
+        // Store-scope the product join: analytics events are public and accept
+        // any productId, so never resolve a name from another store's product.
+        .leftJoin(
+          productsTable,
+          and(
+            eq(analyticsEventsTable.productId, productsTable.id),
+            eq(productsTable.storeId, storeId),
+          ),
+        )
         .where(
           sql`${analyticsEventsTable.storeId} = ${storeId}
             AND ${analyticsEventsTable.event} = 'product_viewed'
