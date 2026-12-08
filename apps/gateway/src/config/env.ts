@@ -21,12 +21,12 @@ const envSchema = z.object({
   // CORS allow-list. Static origins (admin UI + known storefronts), comma-
   // separated. Active store domains are additionally allowed at request time.
   CORS_ALLOWED_ORIGINS: z.string().default(""),
-  // When false, disallowed origins are logged but still permitted (soak mode);
-  // flip to "true" to enforce rejection after observing real traffic.
+  // Enforced by default: disallowed origins are rejected. Set exactly "false"
+  // to opt in to soak mode (disallowed origins are logged but still permitted).
   CORS_ENFORCE: z
     .string()
-    .default("false")
-    .transform((v) => v === "true"),
+    .default("true")
+    .transform((v) => v !== "false"),
 });
 
 export type Env = z.infer<typeof envSchema>;

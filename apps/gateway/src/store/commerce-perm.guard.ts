@@ -1,5 +1,6 @@
 import { CanActivate, ExecutionContext, ForbiddenException, Injectable } from "@nestjs/common";
 import { Reflector } from "@nestjs/core";
+import { isOperator } from "./admin-store.guard";
 import { COMMERCE_PERM_KEY } from "./commerce-perm.decorator";
 
 @Injectable()
@@ -16,8 +17,8 @@ export class CommercePermGuard implements CanActivate {
 
     const req = ctx.switchToHttp().getRequest();
 
-    // First-party clients are platform operators — full access
-    if (req.user?.clientIsFirstParty) return true;
+    // SiteHaus operators (IAM: genuine staff on a first-party client) — full access
+    if (isOperator(req.user)) return true;
 
     if (req.user?.permissions?.includes(required)) return true;
 

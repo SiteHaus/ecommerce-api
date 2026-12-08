@@ -72,9 +72,9 @@ async function bootstrap() {
 
   // CORS allow-list (SIT-70). Reflecting any origin alongside credentials lets
   // any site make authenticated requests on a user's behalf, so validate every
-  // origin: static env origins + live active store domains. In soak mode
-  // (CORS_ENFORCE=false) disallowed origins are logged but still permitted, so
-  // we can observe real traffic before enforcing.
+  // origin: static env origins + live active store domains. Enforced by
+  // default; soak mode (disallowed origins logged but still permitted) is
+  // opt-in via CORS_ENFORCE=false.
   const storeService = app.get(StoreService);
   const staticOrigins = new Set(
     (process.env.CORS_ALLOWED_ORIGINS ?? "")
@@ -82,7 +82,10 @@ async function bootstrap() {
       .map((o) => o.trim())
       .filter(Boolean),
   );
-  const corsEnforce = process.env.CORS_ENFORCE === "true";
+  const corsEnforce = process.env.CORS_ENFORCE !== "false";
+  if (!corsEnforce) {
+    Logger.warn("CORS soak mode (CORS_ENFORCE=false): disallowed origins are permitted", "Cors");
+  }
 
   app.enableCors({
     origin: async (origin, cb) => {

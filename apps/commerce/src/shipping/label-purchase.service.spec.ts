@@ -243,7 +243,11 @@ describe("LabelPurchaseService.buyLabel", () => {
       service: "Priority",
       costCents: 842,
     });
-    deps.db.query.ordersTable.findFirst.mockResolvedValue({ id: "order-1", storeId: "store-1" });
+    deps.db.query.ordersTable.findFirst.mockResolvedValue({
+      id: "order-1",
+      storeId: "store-1",
+      status: "confirmed",
+    });
 
     const service = makeService(deps);
     const result = await service.buyLabel({
@@ -267,7 +271,11 @@ describe("LabelPurchaseService.buyLabel", () => {
   it("blocks the buy step too — a store can go over budget between getRates and buyLabel", async () => {
     const deps = baseDeps();
     deps.ledger.availableToSpendCents.mockResolvedValue(0);
-    deps.db.query.ordersTable.findFirst.mockResolvedValue({ id: "order-1", storeId: "store-1" });
+    deps.db.query.ordersTable.findFirst.mockResolvedValue({
+      id: "order-1",
+      storeId: "store-1",
+      status: "confirmed",
+    });
 
     const service = makeService(deps);
     const result = await service.buyLabel({
@@ -301,7 +309,11 @@ describe("LabelPurchaseService.buyLabel", () => {
 
   it("maps an EasyPost purchase failure to rate_expired, not an unhandled throw", async () => {
     const deps = baseDeps();
-    deps.db.query.ordersTable.findFirst.mockResolvedValue({ id: "order-1", storeId: "store-1" });
+    deps.db.query.ordersTable.findFirst.mockResolvedValue({
+      id: "order-1",
+      storeId: "store-1",
+      status: "confirmed",
+    });
     deps.easypost.buyLabel.mockRejectedValue(new Error("Rate is no longer available"));
 
     const service = makeService(deps);
@@ -317,6 +329,32 @@ describe("LabelPurchaseService.buyLabel", () => {
     expect(deps.ledger.recordCharge).not.toHaveBeenCalled();
     expect(deps.db.update).not.toHaveBeenCalled();
   });
+});
+
+describe("LabelPurchaseService.buyLabel order status (COM-S-09)", () => {
+  it.each(["pending", "failed", "refunded", "cancelled", "abandoned", "shipped", "delivered"])(
+    "refuses a %s order — never buys, charges, or ships",
+    async (status) => {
+      const deps = baseDeps();
+      deps.db.query.ordersTable.findFirst.mockResolvedValue({
+        id: "order-1",
+        storeId: "store-1",
+        status,
+      });
+
+      const result = await makeService(deps).buyLabel({
+        orderId: "order-1",
+        storeId: "store-1",
+        shipmentId: "shp_1",
+        rateId: "rate_1",
+      });
+
+      expect(result).toEqual({ error: "not_shippable" });
+      expect(deps.easypost.buyLabel).not.toHaveBeenCalled();
+      expect(deps.ledger.recordCharge).not.toHaveBeenCalled();
+      expect(deps.db.update).not.toHaveBeenCalled();
+    },
+  );
 });
 
 describe("LabelPurchaseService.ensureEasypostAccount", () => {

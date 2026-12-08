@@ -9,13 +9,25 @@ import {
 import { StoreService } from "./store.service";
 
 /**
+ * A SiteHaus platform operator: IAM introspection returned
+ * `clientIsFirstParty === true`. IAM sets that only for genuine SiteHaus staff
+ * on a first-party client, so a self-registered user on a first-party client is
+ * NOT an operator. Only a strict boolean `true` counts; anything else is
+ * treated as a merchant token.
+ */
+export function isOperator(user: { clientIsFirstParty?: unknown } | undefined | null): boolean {
+  return user?.clientIsFirstParty === true;
+}
+
+/**
  * For admin routes — resolves req.store from the authenticated user's context.
  *
- * First-party clients (SiteHaus internal, e.g. sitehaus-commerce-admin) may
- * pass x-client-id to specify which store to operate on. This avoids the need
+ * Operators (see isOperator; SiteHaus staff on a first-party client such as
+ * sitehaus-commerce-admin) may pass x-client-id to specify which store to
+ * operate on. This avoids the need
  * for a separate OAuth re-auth flow per merchant store.
  *
- * Non-first-party clients (merchant tokens) may only operate on their own
+ * Everyone else (merchant tokens) may only operate on their own
  * store (x-client-id must match their token's clientId, or be absent).
  *
  * Falls back to req.user.clientId when no x-client-id header is present.
@@ -32,7 +44,7 @@ export class AdminStoreGuard implements CanActivate {
 
     if (requestedClientId) {
       const isSelf = requestedClientId === req.user.clientId;
-      if (!req.user.clientIsFirstParty && !isSelf) {
+      if (!isOperator(req.user) && !isSelf) {
         throw new ForbiddenException("You do not have access to this store");
       }
     }

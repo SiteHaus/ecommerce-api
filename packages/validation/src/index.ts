@@ -16,3 +16,4 @@ export * from "./collection.schemas.js";
 export * from "./shipping.shemas.js";
 export * from "./labels.schemas.js";
 export * from "./webhooks.schemas.js";
+export * from "./webhook-url.js";

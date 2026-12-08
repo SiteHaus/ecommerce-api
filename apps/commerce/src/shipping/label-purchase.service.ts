@@ -29,6 +29,7 @@ export type BuyLabelResult =
   | { orderId: string; carrier: string; service: string; trackingCode: string; labelUrl: string }
   | { error: "billing_blocked" }
   | { error: "rate_expired" }
+  | { error: "not_shippable" }
   | { error: "not_found" };
 
 @Injectable()
@@ -151,6 +152,11 @@ export class LabelPurchaseService {
       where: eq(ordersTable.id, input.orderId),
     });
     if (!order || order.storeId !== input.storeId) return { error: "not_found" };
+
+    // Only a paid, not-yet-shipped order gets a label (same rule as the manual
+    // ship route). Pending/failed/refunded/cancelled orders must never be marked
+    // shipped, and an already-shipped order must not be charged postage again.
+    if (order.status !== "confirmed") return { error: "not_shippable" };
 
     const available = await this.ledger.availableToSpendCents(order.storeId);
     if (available <= 0) return { error: "billing_blocked" };
