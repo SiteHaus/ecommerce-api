@@ -22,6 +22,7 @@
     "@sitehaus-ecom/database": "workspace:*",
     "@sitehaus-ecom/email-templates": "workspace:*",
     "@sitehaus-ecom/shared": "workspace:*",
+    "@sitehaus-ecom/validation": "workspace:*",
     "bullmq": "^5.0.0",
     "ioredis": "^5.10.0",
     "reflect-metadata": "^0.2.2",
