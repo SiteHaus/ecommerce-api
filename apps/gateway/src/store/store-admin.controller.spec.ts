@@ -7,6 +7,7 @@ import { of } from "rxjs";
 import request from "supertest";
 import { StoreAdminController } from "./store-admin.controller";
 import { StoreService } from "./store.service";
+import { MerchantAccessService } from "./merchant-access.service";
 import { RpcExceptionFilter } from "../filters/rpc-exception.filter";
 
 const mockStore: ResolvedStore = {
@@ -44,6 +45,7 @@ describe("StoreAdminController", () => {
   let mockPaymentsClient: { send: jest.Mock };
   let currentStore: ResolvedStore;
   let currentUser: typeof mockUser;
+  let mockMerchantAccess: { permissionsOn: jest.Mock };
   let mockStoreService: {
     findByClientIds: jest.Mock;
     existsForClientId: jest.Mock;
@@ -54,6 +56,7 @@ describe("StoreAdminController", () => {
     currentStore = { ...mockStore };
     currentUser = { ...mockUser };
     mockPaymentsClient = { send: jest.fn() };
+    mockMerchantAccess = { permissionsOn: jest.fn().mockResolvedValue([]) };
     mockStoreService = {
       findByClientIds: jest.fn().mockResolvedValue([]),
       existsForClientId: jest.fn().mockResolvedValue(false),
@@ -67,6 +70,7 @@ describe("StoreAdminController", () => {
       controllers: [StoreAdminController],
       providers: [
         { provide: StoreService, useValue: mockStoreService },
+        { provide: MerchantAccessService, useValue: mockMerchantAccess },
         { provide: "PAYMENTS_SERVICE", useValue: mockPaymentsClient },
       ],
     })
@@ -293,6 +297,23 @@ describe("StoreAdminController", () => {
       );
 
       expect(mockStoreService.findByClientIds).toHaveBeenCalledWith(["client-uuid-1"]);
+    });
+
+    it("includes foreign clients the user holds permissions on", async () => {
+      mockMerchantAccess.permissionsOn.mockImplementation(async (_tok: string, id: string) =>
+        id === "other-client" ? ["orders:read"] : [],
+      );
+
+      await request(app.getHttpServer())
+        .get("/v1/admin/stores/accessible?clientIds=client-uuid-1,other-client,third-client")
+        .set("authorization", "Bearer tok");
+
+      expect(mockMerchantAccess.permissionsOn).toHaveBeenCalledWith("tok", "other-client");
+      expect(mockMerchantAccess.permissionsOn).toHaveBeenCalledWith("tok", "third-client");
+      expect(mockStoreService.findByClientIds).toHaveBeenCalledWith([
+        "client-uuid-1",
+        "other-client",
+      ]);
     });
 
     it("lets an operator resolve any requested clientIds", async () => {
