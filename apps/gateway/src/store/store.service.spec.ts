@@ -140,3 +140,21 @@ describe("StoreService.isActiveStoreOrigin", () => {
     expect(mockSelect).not.toHaveBeenCalled();
   });
 });
+
+describe("StoreService.findByClientId", () => {
+  it("orders by created_at so a later duplicate store can never shadow the original", async () => {
+    const orderBy = jest.fn().mockReturnValue({ limit: jest.fn().mockResolvedValue([baseRow]) });
+    const mockDb: any = {
+      select: jest.fn().mockReturnValue({
+        from: jest.fn().mockReturnValue({ where: jest.fn().mockReturnValue({ orderBy }) }),
+      }),
+    };
+    const service = new StoreService(mockDb, {} as any);
+
+    const result = await service.findByClientId("client-1");
+
+    expect(orderBy).toHaveBeenCalledTimes(1);
+    expect(orderBy.mock.calls[0]).toHaveLength(2);
+    expect(result?.id).toBe(STORE_ID);
+  });
+});

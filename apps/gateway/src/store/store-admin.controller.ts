@@ -1,6 +1,7 @@
 import { Controller, ForbiddenException, Inject, Req, UseGuards } from "@nestjs/common";
 import { ClientProxy } from "@nestjs/microservices";
-import { AdminStoreGuard } from "./admin-store.guard";
+import { AdminStoreGuard, isOperator } from "./admin-store.guard";
+import { CommercePerm } from "./commerce-perm.decorator";
 import { contract } from "@sitehaus-ecom/contracts";
 import { TsRestHandler, tsRestHandler } from "@ts-rest/nest";
 import type { Request } from "express";
@@ -22,10 +23,10 @@ export class StoreAdminController {
         .map((id) => id.trim())
         .filter(Boolean);
 
-      // Only first-party operators may resolve stores for arbitrary clientIds.
-      // Merchant tokens are scoped to their own client so they cannot enumerate
-      // other tenants' stores by supplying foreign clientIds.
-      const clientIds = req.user!.clientIsFirstParty
+      // Only SiteHaus operators may resolve stores for arbitrary clientIds.
+      // Everyone else is scoped to their own token clientId so they cannot
+      // enumerate other tenants' stores by supplying foreign clientIds.
+      const clientIds = isOperator(req.user)
         ? requested
         : requested.filter((id) => id === req.user!.clientId);
 
@@ -42,23 +43,33 @@ export class StoreAdminController {
     });
   }
 
+  // Creating a store is an owner-level action on the merchant's client, so it
+  // needs the same `clients:manage` permission as editing store settings.
+  @CommercePerm("clients:manage")
   @TsRestHandler(contract.store.createStore)
   async create(@Req() req: Request) {
     return tsRestHandler(contract.store.createStore, async ({ body }) => {
       const requestedClientId = req.headers["x-client-id"] as string | undefined;
+      const operator = isOperator(req.user);
 
       // Mirror AdminStoreGuard's binding rule: a merchant token may only create
-      // a store for its own client. Only first-party operators may pass a
-      // foreign x-client-id to provision on a merchant's behalf.
-      if (
-        requestedClientId &&
-        requestedClientId !== req.user!.clientId &&
-        !req.user!.clientIsFirstParty
-      ) {
+      // a store for its own client. Only SiteHaus operators may pass a foreign
+      // x-client-id to provision on a merchant's behalf.
+      if (requestedClientId && requestedClientId !== req.user!.clientId && !operator) {
         throw new ForbiddenException("You do not have access to this store");
       }
 
-      const clientId = requestedClientId ?? req.user!.clientId;
+      const clientId = operator ? (requestedClientId ?? req.user!.clientId) : req.user!.clientId;
+
+      // One store per client. A second store for the same clientId could shadow
+      // the real one in AdminStoreGuard's clientId -> store lookup.
+      if (await this.storeService.existsForClientId(clientId)) {
+        return {
+          status: 409 as const,
+          body: { message: "A store already exists for this client" },
+        };
+      }
+
       try {
         const store = await this.storeService.create(clientId, body);
         return { status: 201 as const, body: store };
@@ -68,6 +79,9 @@ export class StoreAdminController {
     });
   }
 
+  // Store settings (slug, domain, notificationEmail, fulfillment, ...) are
+  // owner-level configuration of the merchant's client: `clients:manage`.
+  @CommercePerm("clients:manage")
   @UseGuards(AdminStoreGuard)
   @TsRestHandler(contract.store.updateStore)
   async update(@Req() req: Request) {
@@ -93,6 +107,11 @@ export class StoreAdminController {
     };
   }
 
+  // Returns a Stripe onboarding link, or for an onboarded account a login link
+  // to the merchant's Express dashboard (payout bank details). That is owner-
+  // level control of the client, so it needs `clients:manage` rather than the
+  // narrower `payments:process`.
+  @CommercePerm("clients:manage")
   @UseGuards(AdminStoreGuard)
   @TsRestHandler(contract.store.connectStripe)
   async connectStripe(@Req() req: Request) {
@@ -110,6 +129,8 @@ export class StoreAdminController {
     });
   }
 
+  // Read-only payment-account status.
+  @CommercePerm("payments:read")
   @UseGuards(AdminStoreGuard)
   @TsRestHandler(contract.store.stripeStatus)
   async stripeStatus(@Req() req: Request) {

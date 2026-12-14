@@ -12,7 +12,7 @@ import {
   storeReturnSettingsTable,
   type Db,
 } from "@sitehaus-ecom/database";
-import { and, eq, sql } from "@sitehaus-ecom/database";
+import { and, eq, ne, sql } from "@sitehaus-ecom/database";
 import type {
   CreateReturnDto,
   ListReturnsQuery,
@@ -94,20 +94,8 @@ export class ReturnsHandlerService {
       });
     }
 
-    if (!order.deliveredAt) {
-      throw new RpcException({ status: 400, message: "Order delivery date not recorded" });
-    }
-
     const settings = await this.getSettings(storeId);
-    const windowExpiry = new Date(order.deliveredAt);
-    windowExpiry.setDate(windowExpiry.getDate() + settings.returnWindowDays);
-
-    if (new Date() > windowExpiry) {
-      throw new RpcException({
-        status: 400,
-        message: `Return window of ${settings.returnWindowDays} days has expired`,
-      });
-    }
+    const deliveredAt = this.assertWithinReturnWindow(order.deliveredAt, settings.returnWindowDays);
 
     const items = await this.db
       .select()
@@ -121,7 +109,7 @@ export class ReturnsHandlerService {
 
     return {
       orderId: order.id,
-      deliveredAt: order.deliveredAt.toISOString(),
+      deliveredAt: deliveredAt.toISOString(),
       returnWindowDays: settings.returnWindowDays,
       returnReasons: settings.returnReasons as { reason: string; subReasons: string[] }[],
       eligibleItems: eligible.map((i) => ({
@@ -152,6 +140,24 @@ export class ReturnsHandlerService {
       });
     }
 
+    // The window was previously only checked in lookupOrder, so calling create
+    // directly bypassed it.
+    const settings = await this.getSettings(storeId);
+    this.assertWithinReturnWindow(order.deliveredAt, settings.returnWindowDays);
+
+    // One line per order item. Repeating an orderItemId would multiply the
+    // refund past what was paid for that line.
+    const seen = new Set<string>();
+    for (const item of data.items) {
+      if (seen.has(item.orderItemId)) {
+        throw new RpcException({
+          status: 400,
+          message: `Duplicate return line for order item ${item.orderItemId}`,
+        });
+      }
+      seen.add(item.orderItemId);
+    }
+
     // Prevent duplicate pending return
     const existing = await this.db.query.returnsTable.findFirst({
       where: and(
@@ -170,10 +176,30 @@ export class ReturnsHandlerService {
 
     const itemMap = Object.fromEntries(orderItems.map((i) => [i.id, i]));
 
+    // Quantities already returned on earlier (non-rejected) returns of this
+    // order, so the same units cannot be refunded twice.
+    const previouslyReturned = await this.db
+      .select({
+        orderItemId: returnItemsTable.orderItemId,
+        quantity: sql<number>`coalesce(sum(${returnItemsTable.quantity}), 0)::int`,
+      })
+      .from(returnItemsTable)
+      .innerJoin(returnsTable, eq(returnItemsTable.returnId, returnsTable.id))
+      .where(
+        and(
+          eq(returnsTable.orderId, data.orderId),
+          eq(returnsTable.storeId, storeId),
+          ne(returnsTable.status, "rejected"),
+        ),
+      )
+      .groupBy(returnItemsTable.orderItemId);
+    const returnedQty = new Map(previouslyReturned.map((r) => [r.orderItemId, Number(r.quantity)]));
+
     for (const item of data.items) {
       const orderItem = itemMap[item.orderItemId];
       if (!orderItem) throw new NotFoundException(`Order item ${item.orderItemId} not found`);
-      if (item.quantity > orderItem.quantity) {
+      const remaining = orderItem.quantity - (returnedQty.get(item.orderItemId) ?? 0);
+      if (item.quantity > remaining) {
         throw new RpcException({
           status: 400,
           message: `Cannot return more than purchased quantity for ${orderItem.productName}`,
@@ -181,7 +207,6 @@ export class ReturnsHandlerService {
       }
     }
 
-    const settings = await this.getSettings(storeId);
     const totalRefundCents = data.items.reduce((sum, item) => {
       const orderItem = itemMap[item.orderItemId];
       return sum + Math.round(orderItem!.unitPriceCents * item.quantity);
@@ -236,6 +261,22 @@ export class ReturnsHandlerService {
       );
 
     return this.getReturn(storeId, ret.id);
+  }
+
+  /** Throws unless the order was delivered within the store's return window. */
+  private assertWithinReturnWindow(deliveredAt: Date | null, returnWindowDays: number): Date {
+    if (!deliveredAt) {
+      throw new RpcException({ status: 400, message: "Order delivery date not recorded" });
+    }
+    const windowExpiry = new Date(deliveredAt);
+    windowExpiry.setDate(windowExpiry.getDate() + returnWindowDays);
+    if (new Date() > windowExpiry) {
+      throw new RpcException({
+        status: 400,
+        message: `Return window of ${returnWindowDays} days has expired`,
+      });
+    }
+    return deliveredAt;
   }
 
   // ── Admin ───────────────────────────────────────────────────────────────────

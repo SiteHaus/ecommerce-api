@@ -2,6 +2,7 @@ import { InjectQueue, Processor, WorkerHost } from "@nestjs/bullmq";
 import { Inject, Injectable, Logger } from "@nestjs/common";
 import { Job, Queue } from "bullmq";
 import * as crypto from "node:crypto";
+import { lookup } from "node:dns/promises";
 import {
   and,
   eq,
@@ -10,6 +11,7 @@ import {
   webhookEndpointsTable,
 } from "@sitehaus-ecom/database";
 import { DB_TOKEN } from "@sitehaus-ecom/shared";
+import { isBlockedIp, webhookAllowHttp, webhookUrlProblem } from "@sitehaus-ecom/validation";
 
 type DispatchPayload = {
   storeId: string;
@@ -23,6 +25,32 @@ type DeliverPayload = {
   secret: string;
   body: string;
 };
+
+/**
+ * SSRF guard at delivery time. Endpoints saved before URL validation existed,
+ * and hostnames whose DNS points at internal addresses, are refused here.
+ * Returns a reason string when the URL must not be fetched.
+ */
+export async function webhookDeliveryBlockReason(
+  url: string,
+  resolve: (host: string) => Promise<{ address: string }[]> = (host) =>
+    lookup(host, { all: true, verbatim: true }),
+): Promise<string | null> {
+  const problem = webhookUrlProblem(url, { allowHttp: webhookAllowHttp() });
+  if (problem) return problem;
+
+  const host = new URL(url).hostname.replace(/^\[|\]$/g, "");
+  let addresses: { address: string }[];
+  try {
+    addresses = await resolve(host);
+  } catch (err: any) {
+    return `DNS lookup failed: ${err?.message ?? String(err)}`;
+  }
+  if (addresses.length === 0) return "DNS lookup returned no addresses";
+  const blocked = addresses.find((a) => isBlockedIp(a.address));
+  if (blocked) return `Resolves to a private or reserved address (${blocked.address})`;
+  return null;
+}
 
 @Injectable()
 @Processor("ecom-webhooks")
@@ -94,9 +122,29 @@ export class WebhookProcessor extends WorkerHost {
     let responseBody: string | null = null;
     let success = false;
 
+    const blockReason = await webhookDeliveryBlockReason(url);
+    if (blockReason) {
+      // Not retryable: mark failed and finish the job without throwing.
+      this.logger.warn(`Webhook delivery ${deliveryId} to ${url} blocked: ${blockReason}`);
+      await this.db
+        .update(webhookDeliveriesTable)
+        .set({
+          status: "failed",
+          attemptCount: job.attemptsMade,
+          lastAttemptAt: new Date(),
+          responseStatus: null,
+          responseBody: `blocked: ${blockReason}`.slice(0, 500),
+        })
+        .where(eq(webhookDeliveriesTable.id, deliveryId));
+      return;
+    }
+
     try {
       const res = await fetch(url, {
         method: "POST",
+        // Never follow redirects: a 3xx to an internal address would bypass the
+        // check above. A redirect is recorded as a failed delivery.
+        redirect: "manual",
         headers: {
           "Content-Type": "application/json",
           "X-SiteHaus-Signature": signature,

@@ -1,6 +1,6 @@
 import { Inject, Injectable } from "@nestjs/common";
 import type { ResolvedStore } from "@sitehaus-ecom/auth";
-import { and, eq, inArray, storesTable, type Db } from "@sitehaus-ecom/database";
+import { and, asc, eq, inArray, storesTable, type Db } from "@sitehaus-ecom/database";
 import { DB_TOKEN } from "@sitehaus-ecom/shared";
 import type { CreateStoreDto, UpdateStoreDto } from "@sitehaus-ecom/validation";
 import type { Redis } from "ioredis";
@@ -86,13 +86,27 @@ export class StoreService {
   }
 
   async findByClientId(clientId: string): Promise<ResolvedStore | null> {
+    // `stores_client_idx` is not unique, so without an ORDER BY a second store
+    // created for the same clientId could be picked arbitrarily and shadow the
+    // real one. Always resolve to the oldest store for the client.
     const [row] = await this.db
       .select()
       .from(storesTable)
       .where(and(eq(storesTable.clientId, clientId), eq(storesTable.isActive, true)))
+      .orderBy(asc(storesTable.createdAt), asc(storesTable.id))
       .limit(1);
 
     return row ? toContext(row) : null;
+  }
+
+  /** True when any store (active or not) already exists for this clientId. */
+  async existsForClientId(clientId: string): Promise<boolean> {
+    const [row] = await this.db
+      .select({ id: storesTable.id })
+      .from(storesTable)
+      .where(eq(storesTable.clientId, clientId))
+      .limit(1);
+    return !!row;
   }
 
   async create(clientId: string, dto: CreateStoreDto): Promise<ResolvedStore> {

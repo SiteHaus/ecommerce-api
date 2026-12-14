@@ -1,4 +1,16 @@
 import { z } from "zod";
+import { webhookAllowHttp, webhookUrlProblem } from "./webhook-url.js";
+
+// SSRF guard: https only (http only when NODE_ENV=development), and never a
+// loopback/private/link-local/metadata address or internal hostname. The
+// worker re-checks the resolved IPs at delivery time.
+const webhookUrl = z
+  .string()
+  .url()
+  .superRefine((value, ctx) => {
+    const problem = webhookUrlProblem(value, { allowHttp: webhookAllowHttp() });
+    if (problem) ctx.addIssue({ code: "custom", message: problem });
+  });
 
 export const webhookEventSchema = z.enum([
   "order.confirmed",
@@ -13,13 +25,13 @@ export const webhookEventSchema = z.enum([
 ]);
 
 export const createWebhookEndpointSchema = z.object({
-  url: z.string().url(),
+  url: webhookUrl,
   events: z.array(webhookEventSchema).min(1),
 });
 
 export const updateWebhookEndpointSchema = z
   .object({
-    url: z.string().url().optional(),
+    url: webhookUrl.optional(),
     events: z.array(webhookEventSchema).min(1).optional(),
     isActive: z.boolean().optional(),
   })

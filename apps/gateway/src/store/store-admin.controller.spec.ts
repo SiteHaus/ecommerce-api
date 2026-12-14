@@ -35,22 +35,38 @@ const mockUser = {
   isVerified: true,
   status: "active",
   sessionId: "session-uuid-1",
-  permissions: [],
+  permissions: ["clients:manage", "payments:read"] as string[],
+  clientIsFirstParty: false as boolean | undefined,
 };
 
 describe("StoreAdminController", () => {
   let app: INestApplication;
   let mockPaymentsClient: { send: jest.Mock };
   let currentStore: ResolvedStore;
+  let currentUser: typeof mockUser;
+  let mockStoreService: {
+    findByClientIds: jest.Mock;
+    existsForClientId: jest.Mock;
+    create: jest.Mock;
+  };
 
   beforeEach(async () => {
     currentStore = { ...mockStore };
+    currentUser = { ...mockUser };
     mockPaymentsClient = { send: jest.fn() };
+    mockStoreService = {
+      findByClientIds: jest.fn().mockResolvedValue([]),
+      existsForClientId: jest.fn().mockResolvedValue(false),
+      create: jest.fn().mockImplementation(async (clientId: string) => ({
+        ...mockStore,
+        clientId,
+      })),
+    };
 
     const moduleRef: TestingModule = await Test.createTestingModule({
       controllers: [StoreAdminController],
       providers: [
-        { provide: StoreService, useValue: {} },
+        { provide: StoreService, useValue: mockStoreService },
         { provide: "PAYMENTS_SERVICE", useValue: mockPaymentsClient },
       ],
     })
@@ -62,7 +78,7 @@ describe("StoreAdminController", () => {
     app.useGlobalFilters(new RpcExceptionFilter());
     app.use((_req: any, _res: any, next: any) => {
       _req.store = currentStore;
-      _req.user = mockUser;
+      _req.user = currentUser;
       next();
     });
 
@@ -251,6 +267,129 @@ describe("StoreAdminController", () => {
       expect(res.body.chargesEnabled).toBe(true);
       expect(res.body.payoutsEnabled).toBe(false);
       expect(res.body.detailsSubmitted).toBe(true);
+    });
+  });
+
+  describe("GET /v1/admin/stores/accessible", () => {
+    it("filters a merchant token down to its own clientId", async () => {
+      await request(app.getHttpServer()).get(
+        "/v1/admin/stores/accessible?clientIds=client-uuid-1,other-client,third-client",
+      );
+
+      expect(mockStoreService.findByClientIds).toHaveBeenCalledWith(["client-uuid-1"]);
+    });
+
+    it("returns nothing for a merchant token that only asks for foreign clients", async () => {
+      await request(app.getHttpServer()).get("/v1/admin/stores/accessible?clientIds=other-client");
+
+      expect(mockStoreService.findByClientIds).toHaveBeenCalledWith([]);
+    });
+
+    it("treats a non-boolean clientIsFirstParty as a merchant token", async () => {
+      currentUser = { ...mockUser, clientIsFirstParty: "true" as any };
+
+      await request(app.getHttpServer()).get(
+        "/v1/admin/stores/accessible?clientIds=client-uuid-1,other-client",
+      );
+
+      expect(mockStoreService.findByClientIds).toHaveBeenCalledWith(["client-uuid-1"]);
+    });
+
+    it("lets an operator resolve any requested clientIds", async () => {
+      currentUser = { ...mockUser, clientIsFirstParty: true };
+
+      await request(app.getHttpServer()).get(
+        "/v1/admin/stores/accessible?clientIds=client-uuid-1,other-client",
+      );
+
+      expect(mockStoreService.findByClientIds).toHaveBeenCalledWith([
+        "client-uuid-1",
+        "other-client",
+      ]);
+    });
+  });
+
+  describe("POST /v1/admin/stores", () => {
+    const body = { name: "Shop", slug: "shop", currency: "usd", timezone: "UTC" };
+
+    it("creates the store for the merchant's own token clientId", async () => {
+      const res = await request(app.getHttpServer()).post("/v1/admin/stores").send(body);
+
+      expect(res.status).toBe(201);
+      expect(mockStoreService.create).toHaveBeenCalledWith("client-uuid-1", expect.any(Object));
+    });
+
+    it("403s a merchant token that passes a foreign x-client-id", async () => {
+      const res = await request(app.getHttpServer())
+        .post("/v1/admin/stores")
+        .set("x-client-id", "victim-client")
+        .send(body);
+
+      expect(res.status).toBe(403);
+      expect(mockStoreService.create).not.toHaveBeenCalled();
+    });
+
+    it("lets an operator provision for a foreign x-client-id", async () => {
+      currentUser = { ...mockUser, clientIsFirstParty: true, permissions: [] };
+
+      const res = await request(app.getHttpServer())
+        .post("/v1/admin/stores")
+        .set("x-client-id", "merchant-client")
+        .send(body);
+
+      expect(res.status).toBe(201);
+      expect(mockStoreService.create).toHaveBeenCalledWith("merchant-client", expect.any(Object));
+    });
+
+    it("409s when a store already exists for the clientId (no shadow stores)", async () => {
+      mockStoreService.existsForClientId.mockResolvedValue(true);
+
+      const res = await request(app.getHttpServer()).post("/v1/admin/stores").send(body);
+
+      expect(res.status).toBe(409);
+      expect(mockStoreService.create).not.toHaveBeenCalled();
+    });
+
+    it("403s without clients:manage", async () => {
+      currentUser = { ...mockUser, permissions: ["orders:read"] };
+
+      const res = await request(app.getHttpServer()).post("/v1/admin/stores").send(body);
+
+      expect(res.status).toBe(403);
+      expect(mockStoreService.create).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("permission checks on store settings routes", () => {
+    const readOnlyMember = ["orders:read", "payments:read", "products:read"];
+
+    it("PATCH /v1/admin/stores 403s without clients:manage", async () => {
+      currentUser = { ...mockUser, permissions: readOnlyMember };
+
+      const res = await request(app.getHttpServer())
+        .patch("/v1/admin/stores")
+        .send({ reservationTtlMinutes: 16 });
+
+      expect(res.status).toBe(403);
+    });
+
+    it("POST /v1/admin/stores/connect-stripe 403s without clients:manage", async () => {
+      currentUser = { ...mockUser, permissions: readOnlyMember };
+
+      const res = await request(app.getHttpServer())
+        .post("/v1/admin/stores/connect-stripe")
+        .send({ returnUrl: "https://example.com/return" });
+
+      expect(res.status).toBe(403);
+      expect(mockPaymentsClient.send).not.toHaveBeenCalled();
+    });
+
+    it("GET /v1/admin/stores/stripe-status 403s without payments:read", async () => {
+      currentUser = { ...mockUser, permissions: ["orders:read"] };
+
+      const res = await request(app.getHttpServer()).get("/v1/admin/stores/stripe-status");
+
+      expect(res.status).toBe(403);
     });
   });
 });

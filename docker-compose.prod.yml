@@ -92,6 +92,11 @@ services:
       - sitehaus-commerce-network
     env_file:
       - ./apps/commerce/.env
+    environment:
+      # TCP transport is unauthenticated and binds 127.0.0.1 by default. Listen on
+      # all interfaces inside the container so gateway/worker can reach it over
+      # sitehaus-commerce-network. Do NOT publish this port.
+      TCP_HOST: "0.0.0.0"
     depends_on:
       postgres:
         condition: service_healthy
@@ -110,6 +115,11 @@ services:
       - sitehaus-commerce-network
     env_file:
       - ./apps/payments/.env
+    environment:
+      # TCP transport is unauthenticated and binds 127.0.0.1 by default. Listen on
+      # all interfaces inside the container so gateway/worker can reach it over
+      # sitehaus-commerce-network. Do NOT publish this port.
+      TCP_HOST: "0.0.0.0"
     depends_on:
       postgres:
         condition: service_healthy

@@ -19,13 +19,18 @@ export class AnalyticsController {
       const sessionId = (req as any).anonSession?.sub as string | undefined;
       const userId = req.user?.userId;
 
+      // The commerce handler returns nothing, so the observable completes
+      // without emitting; without a defaultValue firstValueFrom throws
+      // EmptyError and every event 500'd (after the insert had committed).
+      // Identity fields go last so the body can never override them.
       await firstValueFrom(
         this.commerce.send("analytics.trackEvent", {
+          ...body,
           storeId: req.store!.id,
           sessionId,
           userId,
-          ...body,
         }),
+        { defaultValue: undefined },
       );
 
       return { status: 204 as const, body: {} };

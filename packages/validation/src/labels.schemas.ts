@@ -69,8 +69,9 @@ export const BuyLabelResponse = z.object({
 });
 export const BuyLabelError = z.object({
   // `rate_expired` is recoverable (re-quote and pick again); `not_found` means
-  // the order doesn't exist or isn't this store's, which is a terminal error.
-  error: z.enum(["billing_blocked", "rate_expired", "not_found"]),
+  // the order doesn't exist or isn't this store's, which is a terminal error;
+  // `not_shippable` means the order is not in `confirmed` status.
+  error: z.enum(["billing_blocked", "rate_expired", "not_shippable", "not_found"]),
 });
 
 export const PostageBalance = z.object({
