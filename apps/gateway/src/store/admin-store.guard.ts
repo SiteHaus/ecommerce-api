@@ -6,7 +6,15 @@ import {
   NotFoundException,
   UnauthorizedException,
 } from "@nestjs/common";
+import { MerchantAccessService } from "./merchant-access.service";
 import { StoreService } from "./store.service";
+
+/** The token from an `Authorization: Bearer <token>` header, if there is one. */
+export function bearerToken(header: unknown): string | undefined {
+  if (typeof header !== "string") return undefined;
+  const match = /^Bearer\s+(\S+)$/i.exec(header.trim());
+  return match?.[1];
+}
 
 /**
  * A SiteHaus platform operator: IAM introspection returned
@@ -34,7 +42,10 @@ export function isOperator(user: { clientIsFirstParty?: unknown } | undefined | 
  */
 @Injectable()
 export class AdminStoreGuard implements CanActivate {
-  constructor(private readonly storeService: StoreService) {}
+  constructor(
+    private readonly storeService: StoreService,
+    private readonly merchantAccess: MerchantAccessService,
+  ) {}
 
   async canActivate(ctx: ExecutionContext): Promise<boolean> {
     const req = ctx.switchToHttp().getRequest();
@@ -45,7 +56,16 @@ export class AdminStoreGuard implements CanActivate {
     if (requestedClientId) {
       const isSelf = requestedClientId === req.user.clientId;
       if (!isOperator(req.user) && !isSelf) {
-        throw new ForbiddenException("You do not have access to this store");
+        // A merchant signed in through a shared SiteHaus app: allowed only on
+        // a client they hold permissions on, and only with those permissions.
+        const token = bearerToken(req.headers.authorization);
+        const permissions = token
+          ? await this.merchantAccess.permissionsOn(token, requestedClientId)
+          : [];
+        if (permissions.length === 0) {
+          throw new ForbiddenException("You do not have access to this store");
+        }
+        req.user.permissions = permissions;
       }
     }
 

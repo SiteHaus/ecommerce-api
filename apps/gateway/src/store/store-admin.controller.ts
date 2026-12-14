@@ -1,17 +1,19 @@
 import { Controller, ForbiddenException, Inject, Req, UseGuards } from "@nestjs/common";
 import { ClientProxy } from "@nestjs/microservices";
-import { AdminStoreGuard, isOperator } from "./admin-store.guard";
+import { AdminStoreGuard, bearerToken, isOperator } from "./admin-store.guard";
 import { CommercePerm } from "./commerce-perm.decorator";
 import { contract } from "@sitehaus-ecom/contracts";
 import { TsRestHandler, tsRestHandler } from "@ts-rest/nest";
 import type { Request } from "express";
 import { firstValueFrom } from "rxjs";
+import { MerchantAccessService } from "./merchant-access.service";
 import { StoreService } from "./store.service";
 
 @Controller()
 export class StoreAdminController {
   constructor(
     private readonly storeService: StoreService,
+    private readonly merchantAccess: MerchantAccessService,
     @Inject("PAYMENTS_SERVICE") private readonly paymentsClient: ClientProxy,
   ) {}
 
@@ -24,15 +26,28 @@ export class StoreAdminController {
         .filter(Boolean);
 
       // Only SiteHaus operators may resolve stores for arbitrary clientIds.
-      // Everyone else is scoped to their own token clientId so they cannot
-      // enumerate other tenants' stores by supplying foreign clientIds.
+      // Everyone else gets their own token clientId plus the clients the IAM
+      // says they hold permissions on, so they cannot enumerate other
+      // tenants' stores by supplying foreign clientIds.
       const clientIds = isOperator(req.user)
         ? requested
-        : requested.filter((id) => id === req.user!.clientId);
+        : await this.clientsUserCanAccess(req, requested);
 
       const stores = await this.storeService.findByClientIds(clientIds);
       return { status: 200 as const, body: { stores } };
     });
+  }
+
+  private async clientsUserCanAccess(req: Request, requested: string[]): Promise<string[]> {
+    const token = bearerToken(req.headers.authorization);
+    const allowed = await Promise.all(
+      requested.map(async (id) => {
+        if (id === req.user!.clientId) return true;
+        if (!token) return false;
+        return (await this.merchantAccess.permissionsOn(token, id)).length > 0;
+      }),
+    );
+    return requested.filter((_, i) => allowed[i]);
   }
 
   @UseGuards(AdminStoreGuard)

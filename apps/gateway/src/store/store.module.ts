@@ -7,6 +7,7 @@ import { AnonSessionMiddleware } from "../anon-session/anon-session.middleware";
 import { AnonSessionModule } from "../anon-session/anon-session.module";
 import { AdminStoreGuard } from "./admin-store.guard";
 import { StoreAdminController } from "./store-admin.controller";
+import { MerchantAccessService } from "./merchant-access.service";
 import { StoreResolutionMiddleware } from "./store-resolution.middleware";
 import { REDIS_TOKEN, StoreService } from "./store.service";
 
@@ -34,13 +35,14 @@ import { REDIS_TOKEN, StoreService } from "./store.service";
   providers: [
     StoreService,
     AdminStoreGuard,
+    MerchantAccessService,
     {
       provide: REDIS_TOKEN,
       inject: [ConfigService],
       useFactory: (config: ConfigService) => new IORedis(config.getOrThrow("REDIS_URL")),
     },
   ],
-  exports: [StoreService, AdminStoreGuard],
+  exports: [StoreService, AdminStoreGuard, MerchantAccessService],
 })
 export class StoreModule implements NestModule {
   configure(consumer: MiddlewareConsumer) {

@@ -8,11 +8,63 @@ function ctxFor(req: any): any {
 describe("AdminStoreGuard", () => {
   const store = { id: "store-1", clientId: "client-a" };
   let storeService: { findByClientId: jest.Mock };
+  let merchantAccess: { permissionsOn: jest.Mock };
   let guard: AdminStoreGuard;
 
   beforeEach(() => {
     storeService = { findByClientId: jest.fn().mockResolvedValue(store) };
-    guard = new AdminStoreGuard(storeService as any);
+    merchantAccess = { permissionsOn: jest.fn().mockResolvedValue([]) };
+    guard = new AdminStoreGuard(storeService as any, merchantAccess as any);
+  });
+
+  describe("a non-staff user signed in through a shared app", () => {
+    const user = () => ({
+      clientId: "commerce-admin",
+      clientIsFirstParty: false,
+      permissions: ["orders:read"],
+    });
+
+    it("opens a store whose client they hold permissions on, with those permissions", async () => {
+      merchantAccess.permissionsOn.mockResolvedValue(["orders:read", "orders:write"]);
+      const req: any = {
+        user: user(),
+        headers: { "x-client-id": "client-a", authorization: "Bearer tok" },
+      };
+
+      await expect(guard.canActivate(ctxFor(req))).resolves.toBe(true);
+
+      expect(merchantAccess.permissionsOn).toHaveBeenCalledWith("tok", "client-a");
+      expect(storeService.findByClientId).toHaveBeenCalledWith("client-a");
+      expect(req.store).toBe(store);
+      expect(req.user.permissions).toEqual(["orders:read", "orders:write"]);
+    });
+
+    it("is refused a store whose client they hold no permissions on", async () => {
+      const req: any = {
+        user: user(),
+        headers: { "x-client-id": "client-b", authorization: "Bearer tok" },
+      };
+
+      await expect(guard.canActivate(ctxFor(req))).rejects.toBeInstanceOf(ForbiddenException);
+      expect(storeService.findByClientId).not.toHaveBeenCalled();
+      expect(req.user.permissions).toEqual(["orders:read"]);
+    });
+
+    it("is refused without a bearer token to check membership with", async () => {
+      const req: any = { user: user(), headers: { "x-client-id": "client-a" } };
+
+      await expect(guard.canActivate(ctxFor(req))).rejects.toBeInstanceOf(ForbiddenException);
+      expect(merchantAccess.permissionsOn).not.toHaveBeenCalled();
+    });
+  });
+
+  it("does not look up membership for staff", async () => {
+    const req: any = {
+      user: { clientId: "staff-client", clientIsFirstParty: true },
+      headers: { "x-client-id": "client-a", authorization: "Bearer tok" },
+    };
+    await expect(guard.canActivate(ctxFor(req))).resolves.toBe(true);
+    expect(merchantAccess.permissionsOn).not.toHaveBeenCalled();
   });
 
   it("resolves the merchant's own store from the token clientId", async () => {
@@ -23,7 +75,10 @@ describe("AdminStoreGuard", () => {
   });
 
   it("rejects a merchant token that asks for another tenant via x-client-id", async () => {
-    const req: any = { user: { clientId: "client-a" }, headers: { "x-client-id": "client-b" } };
+    const req: any = {
+      user: { clientId: "client-a" },
+      headers: { "x-client-id": "client-b", authorization: "Bearer tok" },
+    };
     await expect(guard.canActivate(ctxFor(req))).rejects.toBeInstanceOf(ForbiddenException);
     expect(storeService.findByClientId).not.toHaveBeenCalled();
   });
